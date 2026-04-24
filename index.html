@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Super Adrian: A Brother's Quest</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body {
+  width:100%; height:100%; overflow:hidden; background:#0a0612;
+  font-family: "Courier New", monospace; touch-action:none; user-select:none;
+}
+#stage {
+  position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+  background:radial-gradient(ellipse at center top,#2a1a4a,#0a0612 70%);
+}
+#frame {
+  position:relative;
+  width:min(calc(100vw - 16px), calc((100vh - 16px) * .5625));
+  height:min(calc(100vh - 16px), calc((100vw - 16px) * 1.7778));
+  max-width:480px; max-height:854px;
+  border:3px solid #3a2a5a; border-radius:14px; overflow:hidden; background:#000;
+}
+canvas { width:100%; height:100%; display:block; image-rendering:pixelated; }
+.btn {
+  position:absolute; bottom:16px; width:56px; height:56px; border-radius:14px;
+  background:rgba(60,40,100,.85); border:2px solid rgba(200,180,255,.8);
+  color:white; font-size:24px; z-index:10;
+}
+#btn-left { left:16px; }
+#btn-right { left:80px; }
+#btn-jump { right:16px; background:rgba(190,70,30,.9); }
+.hidden { display:none; }
+#start-btn {
+  position:absolute; left:50%; bottom:14%; transform:translateX(-50%);
+  padding:14px 24px; border-radius:10px; border:3px solid #2a0a0a;
+  background:linear-gradient(#ffd23a,#ff9a1a,#c85a10);
+  color:#2a0a0a; font-weight:bold; z-index:20;
+}
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="frame">
+    <canvas id="game"></canvas>
+    <button class="btn hidden" id="btn-left">◀</button>
+    <button class="btn hidden" id="btn-right">▶</button>
+    <button class="btn hidden" id="btn-jump">▲</button>
+    <button id="start-btn">SAVE THE DAY!</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const frame = document.getElementById("frame");
+const startBtn = document.getElementById("start-btn");
+
+const VW = 240;
+const VH = 427;
+let scale = 1;
+
+function resize() {
+  const r = frame.getBoundingClientRect();
+  canvas.width = Math.floor(r.width);
+  canvas.height = Math.floor(r.height);
+  scale = Math.min(canvas.width / VW, canvas.height / VH);
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener("resize", resize);
+resize();
+
+function ox() { return (canvas.width - VW * scale) / 2; }
+function oy() { return (canvas.height - VH * scale) / 2; }
+
+function rect(x, y, w, h, c) {
+  ctx.fillStyle = c;
+  ctx.fillRect(
+    Math.floor(ox() + x * scale),
+    Math.floor(oy() + y * scale),
+    Math.ceil(w * scale),
+    Math.ceil(h * scale)
+  );
+}
+
+function text(str, x, y, size, color = "#fff") {
+  ctx.fillStyle = color;
+  ctx.font = `${Math.floor(size * scale)}px monospace`;
+  ctx.textBaseline = "top";
+  ctx.fillText(str, ox() + x * scale, oy() + y * scale);
+}
+
+const input = { left:false, right:false, jump:false };
+const keys = {};
+
+window.addEventListener("keydown", e => {
+  keys[e.key] = true;
+  if (["ArrowLeft","ArrowRight","ArrowUp"," ","a","d","w"].includes(e.key)) e.preventDefault();
+});
+
+window.addEventListener("keyup", e => {
+  keys[e.key] = false;
+});
+
+function bindButton(id, prop) {
+  const el = document.getElementById(id);
+  const on = e => { e.preventDefault(); input[prop] = true; };
+  const off = e => { e.preventDefault(); input[prop] = false; };
+  el.addEventListener("touchstart", on, { passive:false });
+  el.addEventListener("touchend", off, { passive:false });
+  el.addEventListener("touchcancel", off, { passive:false });
+  el.addEventListener("mousedown", on);
+  el.addEventListener("mouseup", off);
+  el.addEventListener("mouseleave", off);
+}
+bindButton("btn-left", "left");
+bindButton("btn-right", "right");
+bindButton("btn-jump", "jump");
+
+const isTouch = "ontouchstart" in window || navigator.maxTouchPoints > 0;
+
+const state = {
+  screen:"title",
+  t:0,
+  stars:0
+};
+
+const player = {
+  x:22, y:0, w:18, h:28,
+  vx:0, vy:0,
+  onGround:false,
+  facing:1,
+  jumpLock:false
+};
+
+let platforms = [];
+let stars = [];
+let monsters = [];
+let goal = null;
+let worldH = 0;
+let camY = 0;
+
+/*
+  FIXED LEVEL DESIGN:
+  The old platforms were too far apart vertically and some jumps were awkward.
+  This level keeps every platform within reachable jump height.
+*/
+function buildLevel() {
+  platforms = [];
+  stars = [];
+  monsters = [];
+
+  const gapY = 62;
+  const floors = 11;
+  worldH = 820;
+
+  platforms.push({ x:0, y:worldH - 30, w:VW, h:30, ground:true });
+
+  for (let i = 0; i < floors; i++) {
+    const y = worldH - 90 - i * gapY;
+
+    if (i % 2 === 0) {
+      platforms.push({ x:0, y, w:145, h:12 });
+      platforms.push({ x:170, y:y - 28, w:70, h:12 });
+      stars.push({ x:110, y:y - 18, taken:false });
+    } else {
+      platforms.push({ x:95, y, w:145, h:12 });
+      platforms.push({ x:0, y:y - 28, w:70, h:12 });
+      stars.push({ x:125, y:y - 18, taken:false });
+    }
+
+    if (i > 1 && i % 2 === 0) {
+      monsters.push({
+        x:i % 4 === 0 ? 35 : 135,
+        y:y - 16,
+        w:18,
+        h:16,
+        vx:.45,
+        min:i % 4 === 0 ? 10 : 100,
+        max:i % 4 === 0 ? 125 : 210
+      });
+    }
+  }
+
+  const topY = worldH - 90 - floors * gapY;
+  platforms.push({ x:70, y:topY, w:100, h:12, top:true });
+  goal = { x:105, y:topY - 28, w:22, h:28 };
+
+  player.x = 22;
+  player.y = worldH - 30 - player.h;
+  player.vx = 0;
+  player.vy = 0;
+  player.onGround = false;
+
+  state.stars = 0;
+  camY = worldH - VH;
+}
+
+/*
+  FIXED PHYSICS:
+  This uses previous Y position for landing checks.
+  That prevents the character from falling through or missing platforms.
+*/
+const GRAVITY = .48;
+const MOVE_SPEED = 1.65;
+const JUMP_POWER = -10.2;
+const MAX_FALL = 9.5;
+
+function updatePlayer() {
+  const left = keys.ArrowLeft || keys.a || input.left;
+  const right = keys.ArrowRight || keys.d || input.right;
+  const jump = keys.ArrowUp || keys.w || keys[" "] || input.jump;
+
+  let dir = 0;
+  if (left) dir--;
+  if (right) dir++;
+
+  player.vx = dir * MOVE_SPEED;
+  if (dir !== 0) player.facing = dir;
+
+  if (jump && player.onGround && !player.jumpLock) {
+    player.vy = JUMP_POWER;
+    player.onGround = false;
+    player.jumpLock = true;
+  }
+
+  if (!jump) player.jumpLock = false;
+
+  const prevY = player.y;
+
+  player.vy += GRAVITY;
+  if (player.vy > MAX_FALL) player.vy = MAX_FALL;
+
+  player.x += player.vx;
+  player.x = Math.max(0, Math.min(VW - player.w, player.x));
+
+  player.y += player.vy;
+  player.onGround = false;
+
+  for (const p of platforms) {
+    const horizontallyInside =
+      player.x + player.w > p.x &&
+      player.x < p.x + p.w;
+
+    const wasAbove = prevY + player.h <= p.y + 4;
+    const nowTouches = player.y + player.h >= p.y;
+
+    if (horizontallyInside && wasAbove && nowTouches && player.vy >= 0) {
+      player.y = p.y - player.h;
+      player.vy = 0;
+      player.onGround = true;
+    }
+  }
+
+  for (const s of stars) {
+    if (!s.taken && Math.abs(player.x + player.w / 2 - s.x) < 14 && Math.abs(player.y + player.h / 2 - s.y) < 18) {
+      s.taken = true;
+      state.stars++;
+    }
+  }
+
+  for (const m of monsters) {
+    if (overlap(player, m)) {
+      player.x = 22;
+      player.y = worldH - 30 - player.h;
+      player.vx = 0;
+      player.vy = 0;
+      camY = worldH - VH;
+    }
+  }
+
+  if (goal && overlap(player, goal)) {
+    state.screen = "win";
+  }
+
+  if (player.y > worldH + 60) {
+    player.x = 22;
+    player.y = worldH - 30 - player.h;
+    player.vx = 0;
+    player.vy = 0;
+  }
+}
+
+function overlap(a,b) {
+  return a.x < b.x + b.w &&
+         a.x + a.w > b.x &&
+         a.y < b.y + b.h &&
+         a.y + a.h > b.y;
+}
+
+function updateMonsters() {
+  for (const m of monsters) {
+    m.x += m.vx;
+    if (m.x < m.min || m.x > m.max) m.vx *= -1;
+  }
+}
+
+function updateCamera() {
+  const target = player.y - VH * .58;
+  camY += (target - camY) * .14;
+  camY = Math.max(0, Math.min(worldH - VH, camY));
+}
+
+function drawBackground() {
+  rect(0, 0, VW, VH, "#4a2a7a");
+  rect(0, 90, VW, 120, "#8a3a8a");
+  rect(0, 200, VW, 227, "#ff9a5a");
+
+  const sunY = 65 - camY * .08;
+  rect(182, sunY, 34, 34, "#ffe28a");
+
+  for (let i = 0; i < 8; i++) {
+    rect(i * 34 - 20, 235 - camY * .15, 60, 40, i % 2 ? "#2a1442" : "#3d2058");
+  }
+
+  const gy = worldH - 30 - camY;
+  if (gy < VH) {
+    rect(0, gy, VW, 30, "#b8752a");
+    rect(0, gy, VW, 4, "#8a4a1a");
+  }
+}
+
+function drawPlatform(p) {
+  if (p.ground) return;
+  const y = p.y - camY;
+  rect(p.x, y, p.w, p.h, "#4a4a6a");
+  rect(p.x, y, p.w, 2, "#8a8aaa");
+  rect(p.x, y + p.h - 2, p.w, 2, "#262642");
+  for (let x = p.x; x < p.x + p.w; x += 12) {
+    rect(x, y + 3, 2, p.h - 5, "#292946");
+  }
+}
+
+function drawAdrian() {
+  const x = Math.floor(player.x);
+  const y = Math.floor(player.y - camY);
+
+  rect(x + 4, y, 10, 8, "#f0c090");
+  rect(x + 3, y, 12, 3, "#6a3a1a");
+  rect(x + 6, y + 4, 2, 2, "#000");
+  rect(x + 11, y + 4, 2, 2, "#000");
+
+  rect(x + 3, y + 9, 12, 10, "#d82020");
+  rect(x + 7, y + 11, 4, 1, "#fff");
+  rect(x + 6, y + 12, 1, 5, "#fff");
+  rect(x + 11, y + 12, 1, 5, "#fff");
+  rect(x + 7, y + 14, 4, 1, "#fff");
+
+  rect(x + 1, y + 10, 3, 9, "#ffd23a");
+  rect(x + 4, y + 19, 4, 7, "#2a4a8a");
+  rect(x + 10, y + 19, 4, 7, "#2a4a8a");
+  rect(x + 3, y + 26, 5, 2, "#111");
+  rect(x + 10, y + 26, 5, 2, "#111");
+}
+
+function drawSam() {
+  const x = goal.x;
+  const y = goal.y - camY;
+  rect(x + 3, y, 16, 12, "#f0c090");
+  rect(x + 8, y - 2, 5, 2, "#2a1a10");
+  rect(x + 7, y + 5, 2, 2, "#000");
+  rect(x + 14, y + 5, 2, 2, "#000");
+  rect(x + 7, y + 9, 8, 1, "#c83a3a");
+  rect(x + 5, y + 13, 14, 8, "#fff");
+  rect(x + 3, y + 21, 4, 5, "#f0c090");
+  rect(x + 15, y + 21, 4, 5, "#f0c090");
+}
+
+function drawStar(s) {
+  if (s.taken) return;
+  const x = s.x - 5;
+  const y = s.y - camY;
+  rect(x + 4, y, 2, 2, "#ffd23a");
+  rect(x + 2, y + 2, 6, 2, "#ffd23a");
+  rect(x, y + 4, 10, 2, "#ffd23a");
+  rect(x + 3, y + 6, 4, 2, "#c89010");
+}
+
+function drawMonster(m) {
+  const x = Math.floor(m.x);
+  const y = Math.floor(m.y - camY);
+  rect(x + 2, y, 14, 13, "#8a3acb");
+  rect(x, y + 4, 18, 8, "#8a3acb");
+  rect(x + 4, y + 4, 4, 4, "#fff");
+  rect(x + 11, y + 4, 4, 4, "#fff");
+  rect(x + 5, y + 5, 2, 2, "#000");
+  rect(x + 12, y + 5, 2, 2, "#000");
+  rect(x + 7, y + 10, 5, 2, "#ff6a8a");
+}
+
+function drawHUD() {
+  rect(0, 0, VW, 18, "rgba(0,0,0,.55)");
+  text("STARS: " + state.stars, 6, 5, 8, "#ffd23a");
+}
+
+function drawTitle() {
+  rect(0,0,VW,VH,"#1a0a3a");
+  rect(0,160,VW,267,"#ff8a3a");
+  text("SUPER ADRIAN", 45, 80, 18, "#ffd23a");
+  text("A BROTHER'S QUEST", 42, 110, 10, "#fff");
+  text("SAVE BABY SAM!", 55, 145, 12, "#fff");
+  text("Tap the button below", 42, 210, 10, "#fff");
+}
+
+function drawWin() {
+  rect(0,0,VW,VH,"#271044");
+  text("YOU WIN!", 68, 80, 22, "#ffd23a");
+  text("SAM IS SAFE!", 58, 120, 14, "#fff");
+  text("TAP TO RESTART", 52, 350, 12, "#fff");
+}
+
+function update() {
+  state.t++;
+
+  if (state.screen === "play") {
+    updatePlayer();
+    updateMonsters();
+    updateCamera();
+  }
+}
+
+function render() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  if (state.screen === "title") {
+    drawTitle();
+    return;
+  }
+
+  if (state.screen === "win") {
+    drawWin();
+    return;
+  }
+
+  drawBackground();
+
+  for (const p of platforms) drawPlatform(p);
+  for (const s of stars) drawStar(s);
+  for (const m of monsters) drawMonster(m);
+
+  drawSam();
+  drawAdrian();
+  drawHUD();
+}
+
+function loop() {
+  update();
+  render();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  buildLevel();
+  state.screen = "play";
+  startBtn.style.display = "none";
+
+  if (isTouch) {
+    document.getElementById("btn-left").classList.remove("hidden");
+    document.getElementById("btn-right").classList.remove("hidden");
+    document.getElementById("btn-jump").classList.remove("hidden");
+  }
+}
+
+startBtn.addEventListener("click", startGame);
+
+canvas.addEventListener("click", () => {
+  if (state.screen === "win") {
+    state.screen = "title";
+    startBtn.style.display = "";
+  }
+});
+
+loop();
+</script>
+</body>
+</html>
